@@ -84,6 +84,18 @@ fn count(what: usize, n: u64) {
     COUNTS[what].fetch_add(n, Ordering::Relaxed);
 }
 
+/// Since the start: pages moved to the card, pages moved off it (cold, for
+/// room, or touched by the processor), and microseconds spent moving them.
+/// For the frame trace (`crate::frametrace`).
+pub(crate) fn moved() -> [u64; 3] {
+    let n = |i: usize| COUNTS[i].load(Ordering::Relaxed);
+    [
+        n(UP) + n(UP_SEEN),
+        n(DOWN_COLD) + n(DOWN_ROOM) + n(DOWN_TOUCHED),
+        n(MOVE_MICROS),
+    ]
+}
+
 fn pool(id: usize) -> Option<Arc<Paged>> {
     POOLS
         .read()

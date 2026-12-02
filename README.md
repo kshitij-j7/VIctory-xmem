@@ -20,6 +20,12 @@ echo 'GAME=/path/to/your/dump' > run.conf
 ./run.sh play
 ```
 
+`./play.sh` does the same as `./run.sh play` and records the session: frame
+times, memory, GPU, crashes, with a report after each run and a watchdog that
+closes the game on a crash or before it runs the PC out of memory
+(`./play.sh report`, `./play.sh compare -1 -2`; see
+[tools/monitor](tools/monitor/README.md)).
+
 `setup.sh` fetches and builds Mesa, vkd3d-proton, a wineserver for your Wine,
 the Windows SDK and VIctory itself. It names any tool it misses.
 Saves, caches and logs stay in `local/`.

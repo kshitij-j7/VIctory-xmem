@@ -218,6 +218,8 @@ pub(crate) extern "system" fn wait(
         wait = Duration::ZERO;
     }
     let _called = crate::timeline::span("the title's frame wait");
+    crate::frametrace::PACE_TOTAL_US
+        .fetch_add(wait.min(limit).as_micros() as u64, Ordering::Relaxed);
     let hr = if wait > limit {
         std::thread::sleep(limit);
         TIMEOUT

@@ -39,6 +39,7 @@ pub mod external;
 mod faultbook;
 pub(crate) mod fence;
 pub mod frame;
+mod frametrace;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod gpuvm;
 #[cfg(windows)]

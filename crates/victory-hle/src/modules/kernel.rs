@@ -279,6 +279,7 @@ pub(crate) extern "system" fn SetUnhandledExceptionFilter(filter: usize) -> usiz
 
 extern "system" fn report_unhandled(info: *const c_void) -> i32 {
     host::report_unhandled(info);
+    host::end_after_crash(info);
     match TITLE_FILTER.load(std::sync::atomic::Ordering::Acquire) {
         0 => 0, // EXCEPTION_CONTINUE_SEARCH
         filter => {
@@ -475,7 +476,7 @@ mod host {
         DisableThreadLibraryCalls, GetModuleFileNameA, GetModuleFileNameW, GetModuleHandleA,
         GetModuleHandleW, GetProcAddress, LoadLibraryExA, LoadLibraryExW,
     };
-    use windows_sys::Win32::System::Threading::TerminateProcess;
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 
     unsafe extern "C" {
         #[link_name = "exit"]
@@ -576,6 +577,51 @@ mod host {
         unsafe { victory_loader::report_unhandled(info.cast()) };
     }
 
+    /// `VICTORY_CRASH_EXIT_S` (default 10; 0: never): once an exception
+    /// nobody handles was reported, the process ends that many seconds later
+    /// whatever the title's own filter is doing. That filter writes a
+    /// minidump of the whole address space and tries to upload it (blocked):
+    /// it ran for 14 minutes after the crash at `+0x2215c35` while the rest
+    /// of the process went on allocating, and one such run ended in a global
+    /// out-of-memory freeze of the PC (2026-12-02). Our own report and crash
+    /// log are written before this starts.
+    pub(super) fn end_after_crash(info: *const c_void) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        static ARMED: AtomicBool = AtomicBool::new(false);
+        let seconds = std::env::var("VICTORY_CRASH_EXIT_S")
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .unwrap_or(10);
+        if seconds == 0 || info.is_null() || ARMED.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // SAFETY: the system's exception pointers, passed to the filter: the
+        // record pointer comes first, the code first in the record.
+        let code = unsafe {
+            let record = *(info as *const *const u32);
+            if record.is_null() {
+                0xE000_0001
+            } else {
+                *record
+            }
+        };
+        let ended = std::thread::Builder::new()
+            .name("victory-crash-exit".into())
+            .spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(seconds));
+                eprintln!(
+                    "VIctory: crash exit: ending the process {seconds} s after the unhandled exception {code:#010x} (VICTORY_CRASH_EXIT_S)"
+                );
+                // SAFETY: ends our own process.
+                unsafe { TerminateProcess(GetCurrentProcess(), code) };
+            });
+        if ended.is_err() {
+            eprintln!(
+                "VIctory: crash exit: no thread to end the process; the session monitor will"
+            );
+        }
+    }
+
     pub(super) fn note_title_output(line: &str) {
         victory_loader::note_title_output(line);
     }
@@ -657,6 +703,8 @@ mod host {
     pub(super) fn set_unhandled_exception_filter(_: extern "system" fn(*const c_void) -> i32) {}
 
     pub(super) fn report_unhandled(_: *const c_void) {}
+
+    pub(super) fn end_after_crash(_: *const c_void) {}
 
     pub(super) fn note_title_output(_: &str) {}
 

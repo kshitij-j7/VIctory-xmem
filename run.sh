@@ -3,7 +3,11 @@ source "$(dirname "$(readlink -f "$0")")/env.sh"
 mode=$1; shift
 case "$mode" in
   shaders|warm|play) ;;
-  *) echo "usage: run.sh shaders|warm|play [VAR=value...]"; exit 1;;
+  report|sessions|compare|recover|clean|doctor|import) exec python3 "$root/tools/monitor/vmon.py" "$mode" "$@";;
+  *) echo "usage: run.sh shaders|warm|play [VAR=value...]"
+     echo "       run.sh report [session] | sessions | compare A B... | recover | clean | doctor | import LOG..."
+     echo "       play is monitored by default: MONITOR=0 turns it off, MONITOR=deep adds detail (tools/monitor/README.md)"
+     exit 1;;
 esac
 if [ ! -d "${GAME:-}" ]; then echo "no game: write GAME=/path/to/your/dump in $root/run.conf"; exit 1; fi
 if [ -z "${EXE:-}" ]; then
@@ -53,7 +57,33 @@ if (( cap < 2048 )); then
   if [ "$mode" != play ]; then echo "not enough free memory: $avail MiB available"; exit 1; fi
   cap=2048
 fi
-if [ ! -f /proc/self/fd/1 ]; then
+# The session monitor (tools/monitor): on for play unless MONITOR=0; for
+# shaders and warm only when MONITOR is set. MONITOR=deep: more detail.
+monitor=${MONITOR:-}
+if [ -z "$monitor" ]; then [ "$mode" = play ] && monitor=1 || monitor=0; fi
+session=
+if [ "$monitor" != 0 ]; then
+  level=normal
+  if [ "$monitor" = deep ]; then
+    level=deep
+    # Frame-begin pacing bands and the title's timers in the log; the
+    # sampler itself goes to 0.5 s and reads threads every second.
+    export VICTORY_TIMER_LOG=${VICTORY_TIMER_LOG:-1}
+  fi
+  session=$(python3 "$root/tools/monitor/vmon.py" begin --mode "$mode" --unit "um-$mode-$$" --exe "$exe" \
+    --cap "$cap" --level "$level" -- "$@") || session=
+  if [ -n "$session" ]; then
+    export VICTORY_FRAME_TRACE=$(win "$session/frames.bin")
+  else
+    echo "monitor: no session started; playing unmonitored"
+  fi
+fi
+if [ -n "$session" ]; then
+  log=$session/game.log
+  ln -sfn "$log" "$state/run/$mode-$(basename "$session").log"
+  ln -sfn "$log" "$state/run/last.log"
+  exec > >(tee "$log") 2>&1
+elif [ ! -f /proc/self/fd/1 ]; then
   log=$state/run/$mode-$(date +%Y%m%d-%H%M%S).log
   ln -sfn "$log" "$state/run/last.log"
   exec > >(tee "$log") 2>&1
@@ -65,5 +95,16 @@ case "$mode" in
   warm) args=(warm --used);;
   play) args=(run "$(win "$GAME/game_scarlett_master.exe")" --execute --console "${CONSOLE:-series-x}");;
 esac
-exec systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
+if [ -z "$session" ]; then
+  exec systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
+    unshare -rnm --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
+fi
+echo "monitor: session $session"
+# Ctrl+C still reaches the game; this shell stays to record how it ended.
+trap ':' INT
+systemd-run --user --scope --collect -q --unit "um-$mode-$$" -p "MemoryMax=${cap}M" -p MemorySwapMax=2G -- \
   unshare -rnm --propagation private "$root/tools/play-wine.sh" "$exe" "${args[@]}"
+rc=$?
+trap - INT
+python3 "$root/tools/monitor/vmon.py" end "$session" --rc "$rc"
+exit $rc

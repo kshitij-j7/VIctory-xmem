@@ -84,3 +84,6 @@ Thumbs.db
 /fix/
 *.log
 vkd3d-proton.cache*
+
+# Python bytecode (tools/monitor)
+__pycache__/

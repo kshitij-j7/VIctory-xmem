@@ -490,6 +490,13 @@ static SUBMISSION_US: [std::sync::atomic::AtomicU64; 2] = [
     std::sync::atomic::AtomicU64::new(0),
 ];
 
+/// Adds to [`SUBMISSION_US`] (`which`: 0 preparing, 1 waiting for the card)
+/// and to the frame trace's running totals, which nothing empties.
+fn submission_us(which: usize, us: u64) {
+    SUBMISSION_US[which].fetch_add(us, Ordering::Relaxed);
+    crate::frametrace::SUBMISSION_TOTAL_US[which].fetch_add(us, Ordering::Relaxed);
+}
+
 /// The card's clock, for the frame line of every run, in microseconds since
 /// the last one: how long the card had nothing of ours queued; how much of
 /// that while the thread that holds the submission lock was working (the
@@ -3024,7 +3031,7 @@ fn relay_wait(why: usize, done: impl Fn(&Line) -> bool) {
     working(was_working);
     let us = waiting.elapsed().as_micros() as u64;
     LATE_WAITS[1][why].fetch_add(us, Ordering::Relaxed);
-    SUBMISSION_US[1].fetch_add(us, Ordering::Relaxed);
+    submission_us(1, us);
     #[cfg(feature = "diagnostics")]
     blamed(why, us);
 }
@@ -4173,9 +4180,9 @@ impl Host {
                 .iter()
                 .flat_map(|l| l.deferred().writes.clone())
                 .collect();
-            SUBMISSION_US[0].fetch_add(
+            submission_us(
+                0,
                 (prepared - started).saturating_sub(settled).as_micros() as u64,
-                Ordering::Relaxed,
             );
             submitting(0, 0);
             #[cfg(feature = "diagnostics")]
@@ -4223,8 +4230,8 @@ impl Host {
         FINISHED.store(this_submission, Ordering::Release);
         bury(this_submission);
         let gpu = prepared.elapsed();
-        SUBMISSION_US[0].fetch_add((prepared - started).as_micros() as u64, Ordering::Relaxed);
-        SUBMISSION_US[1].fetch_add(gpu.as_micros() as u64, Ordering::Relaxed);
+        submission_us(0, (prepared - started).as_micros() as u64);
+        submission_us(1, gpu.as_micros() as u64);
         #[cfg(feature = "diagnostics")]
         crate::copystat::card_waited(gpu.as_micros() as u64, || {
             let pipelines: std::collections::BTreeSet<String> = runs
@@ -7062,6 +7069,7 @@ impl Meter {
 
     /// Counts a presented frame.
     fn frame(&mut self, hwnd: HWND) {
+        crate::frametrace::presented();
         crate::texture::action_memory::line();
         #[cfg(feature = "diagnostics")]
         tracing::debug!(target: "victory_gpu::frame", token = crate::frame::current(), "present");
